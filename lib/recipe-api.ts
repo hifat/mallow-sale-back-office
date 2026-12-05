@@ -93,27 +93,33 @@ export interface RecipePayload {
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000/api/v1"
 
 export interface QueryRecipe {
+  page?: number
+  limit?: number
+  search?: string
   sort?: string
   order?: "asc" | "desc"
   recipeTypeCode?: RecipeTypeCode
 }
 
 export const fetchRecipes = async (params?: QueryRecipe): Promise<ApiResponse<Recipe>> => {
-  const { sort = "order_no", order = "asc", recipeTypeCode } = params || {}
-  
-  let url = `${API_BASE}/recipes?sort=${sort}&order=${order}`
-  if (recipeTypeCode) {
-    url += `&recipeTypeCode=${recipeTypeCode}`
-  }
-  
-  const response = await authorizedFetch(url)
+  const { page, limit, search, sort = "order_no", order = "asc", recipeTypeCode } = params || {}
+
+  const searchParams = new URLSearchParams()
+  searchParams.set("sort", sort)
+  searchParams.set("order", order)
+  if (page !== undefined) searchParams.set("page", page.toString())
+  if (limit !== undefined) searchParams.set("limit", limit.toString())
+  if (search) searchParams.set("search", search)
+  if (recipeTypeCode) searchParams.set("recipeTypeCode", recipeTypeCode)
+
+  const response = await authorizedFetch(`${API_BASE}/recipes?${searchParams.toString()}`)
   if (!response.ok) {
     throw new Error('Failed to fetch recipes')
   }
 
   const data = await response.json()
   return {
-    items: data.items.map((r: any) => new Recipe(r)),
+    items: (data.items || []).map((r: any) => new Recipe(r)),
     meta: data.meta || { total: 0, page: 1, limit: 10, totalPages: 1 }
   }
 }

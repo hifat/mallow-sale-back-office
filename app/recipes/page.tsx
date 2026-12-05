@@ -53,7 +53,11 @@ export default function RecipesPage() {
   const [detailLoading, setDetailLoading] = useState(false)
   const [isOrdering, setIsOrdering] = useState(false)
   const [orderRecipes, setOrderRecipes] = useState<Recipe[]>([])
-  const [totalCount, setTotalCount] = useState(0)
+  const [pagination, setPagination] = useState({
+    page: 1,
+    limit: 10,
+    total: 0,
+  })
   const [recipeTypeCode, setRecipeTypeCode] = useState<RecipeTypeCode>(
     (searchParams.get("recipeTypeCode") as RecipeTypeCode) || "FOOD"
   )
@@ -68,17 +72,40 @@ export default function RecipesPage() {
     router.replace(`?${params.toString()}`, { scroll: false })
   }, [recipeTypeCode, router])
 
-  // Fetch recipes when recipeTypeCode changes
+  const refreshRecipes = async (page = pagination.page, isCancelled?: () => boolean) => {
+    const response = await fetchRecipes({
+      page,
+      limit: pagination.limit,
+      search: searchTerm.trim() || undefined,
+      recipeTypeCode,
+    })
+    if (isCancelled?.()) return
+    setRecipes(response.items)
+    setPagination((prev) => ({
+      ...prev,
+      total: response.meta?.total ?? 0,
+    }))
+  }
+
+  // Fetch recipes when pagination, searchTerm, or recipeTypeCode changes
   useEffect(() => {
-    setLoading(true)
-    fetchRecipes({ recipeTypeCode })
-      .then((response) => {
-        setRecipes(response.items)
-        setTotalCount(response.meta?.total || 0)
-      })
-      .catch((e) => console.error(e))
-      .finally(() => setLoading(false))
-  }, [recipeTypeCode])
+    let cancelled = false
+    const loadRecipes = async () => {
+      setLoading(true)
+      try {
+        await refreshRecipes(pagination.page, () => cancelled)
+      } catch (e) {
+        if (!cancelled) console.error(e)
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    }
+
+    loadRecipes()
+    return () => {
+      cancelled = true
+    }
+  }, [pagination.page, pagination.limit, searchTerm, recipeTypeCode])
 
   const startOrdering = () => {
     setOrderRecipes([...recipes])
@@ -91,11 +118,10 @@ export default function RecipesPage() {
   const saveOrdering = async () => {
     setLoading(true)
     try {
-      const orderList = orderRecipes.map((r, idx) => ({ id: r.id, orderNo: idx + 1 }))
+      const startOrderNo = (pagination.page - 1) * pagination.limit
+      const orderList = orderRecipes.map((r, idx) => ({ id: r.id, orderNo: startOrderNo + idx + 1 }))
       await updateRecipeOrderNo(orderList)
-      const res = await fetchRecipes({ recipeTypeCode })
-      setRecipes(res.items)
-      setTotalCount(res.meta?.total || 0)
+      await refreshRecipes()
       setIsOrdering(false)
       setOrderRecipes([])
     } catch (e) {
@@ -105,10 +131,8 @@ export default function RecipesPage() {
     }
   }
 
-  const filteredRecipes = recipes.filter((recipe) => recipe.name.toLowerCase().includes(searchTerm.toLowerCase()))
-
   const processedRecipes = useMemo(() => {
-    return filteredRecipes.map((r, idx) => {
+    return recipes.map((r, idx) => {
       const cost = r.cost ?? 0
       const otherPercent = 10 // From requirements
       const costWithOther = cost * (1 + otherPercent / 100)
@@ -120,7 +144,7 @@ export default function RecipesPage() {
 
       return {
         recipe: r,
-        orderNo: r.orderNo ?? (idx + 1),
+        orderNo: r.orderNo ?? ((pagination.page - 1) * pagination.limit + idx + 1),
         costWithOther,
         price,
         profit,
@@ -136,7 +160,7 @@ export default function RecipesPage() {
       const multiplier = sortOrder === 'asc' ? 1 : -1
       return (a[sortField] - b[sortField]) * multiplier
     })
-  }, [filteredRecipes, sortField, sortOrder, settings])
+  }, [recipes, sortField, sortOrder, settings, pagination.page, pagination.limit])
 
   const handleSort = (field: 'orderNo' | 'costWithOther' | 'price' | 'profit') => {
     if (sortField === field) {
@@ -188,9 +212,7 @@ export default function RecipesPage() {
         await createRecipe(data)
       }
       // Always refresh the recipes list after create/update
-      const res = await fetchRecipes({ recipeTypeCode })
-      setRecipes(res.items)
-      setTotalCount(res.meta?.total || 0)
+      await refreshRecipes()
     } catch (e) {
       console.error(e)
     } finally {
@@ -204,7 +226,12 @@ export default function RecipesPage() {
     setLoading(true)
     try {
       await deleteRecipe(recipe.id)
-      setRecipes((prev) => prev.filter((r) => r.id !== recipe.id))
+      const targetPage = recipes.length === 1 && pagination.page > 1 ? pagination.page - 1 : pagination.page
+      if (targetPage !== pagination.page) {
+        setPagination((prev) => ({ ...prev, page: targetPage }))
+      } else {
+        await refreshRecipes()
+      }
     } catch (e) {
       console.error(e)
     } finally {
@@ -212,6 +239,12 @@ export default function RecipesPage() {
       setLoading(false)
     }
   }
+
+  const handlePageChange = (newPage: number) => {
+    setPagination((prev) => ({ ...prev, page: newPage }))
+  }
+
+  const totalPages = Math.ceil(pagination.total / pagination.limit)
 
   const handleEdit = (recipe: Recipe) => {
     setLoading(true)
@@ -297,7 +330,7 @@ export default function RecipesPage() {
               <ChefHat className="h-5 w-5 mr-2 text-yellow-600" />
               <h1 className="text-3xl font-bold text-gray-900">Recipes</h1>
               <span className="ml-2 text-sm text-gray-500 self-end mb-1">
-                ({totalCount} {t("common.list")})
+                ({pagination.total} {t("common.list")})
               </span>
             </div>
             <div className="flex items-center space-x-2">
@@ -306,7 +339,10 @@ export default function RecipesPage() {
                 <Input
                   placeholder="Search recipes..."
                   value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
+                  onChange={(e) => {
+                    setSearchTerm(e.target.value)
+                    setPagination((prev) => ({ ...prev, page: 1 }))
+                  }}
                   className="pl-10 border-yellow-200 focus:border-yellow-500"
                   disabled={isOrdering}
                 />
@@ -314,7 +350,10 @@ export default function RecipesPage() {
               <div className="flex items-center gap-2">
                 <select
                   value={recipeTypeCode}
-                  onChange={(e) => setRecipeTypeCode(e.target.value as RecipeTypeCode)}
+                  onChange={(e) => {
+                    setRecipeTypeCode(e.target.value as RecipeTypeCode)
+                    setPagination((prev) => ({ ...prev, page: 1 }))
+                  }}
                   className="px-4 py-2 border border-yellow-200 rounded-md focus:outline-none focus:ring-2 focus:ring-yellow-500 focus:border-yellow-500 bg-white text-gray-700"
                   disabled={isOrdering}
                 >
@@ -377,7 +416,7 @@ export default function RecipesPage() {
             </div>
           </CardHeader>
           <CardContent>
-            {filteredRecipes.length === 0 ? (
+            {recipes.length === 0 ? (
               <div className="text-center py-8">
                 <ChefHat className="h-12 w-12 text-gray-400 mx-auto mb-4" />
                 <p className="text-gray-600">No recipes found</p>
@@ -385,13 +424,13 @@ export default function RecipesPage() {
               </div>
             ) : viewMode === 'grid' ? (
               <ReactSortable
-                list={isOrdering ? orderRecipes : filteredRecipes}
+                list={isOrdering ? orderRecipes : recipes}
                 setList={isOrdering ? setOrderRecipes : () => { }}
                 animation={200}
                 className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4"
                 disabled={!isOrdering}
               >
-                {(isOrdering ? orderRecipes : filteredRecipes).map((recipe) => (
+                {(isOrdering ? orderRecipes : recipes).map((recipe) => (
                   <div key={recipe.id} className={isOrdering ? "cursor-move opacity-90 relative" : "relative"}>
                     {isOrdering && (
                       <div className="absolute left-1/2 -translate-x-1/2 z-10 p-1">
@@ -541,6 +580,33 @@ export default function RecipesPage() {
                     ))}
                   </TableBody>
                 </Table>
+              </div>
+            )}
+            {totalPages > 1 && (
+              <div className="flex items-center justify-between px-4 py-3 border-t border-gray-200 mt-4">
+                <div className="text-sm text-gray-700">
+                  Showing {((pagination.page - 1) * pagination.limit) + 1} to{" "}
+                  {Math.min(pagination.page * pagination.limit, pagination.total)} of{" "}
+                  {pagination.total} results
+                </div>
+                <div className="flex space-x-2">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => handlePageChange(pagination.page - 1)}
+                    disabled={pagination.page === 1 || isOrdering || loading}
+                  >
+                    Previous
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => handlePageChange(pagination.page + 1)}
+                    disabled={pagination.page >= totalPages || isOrdering || loading}
+                  >
+                    Next
+                  </Button>
+                </div>
               </div>
             )}
           </CardContent>
